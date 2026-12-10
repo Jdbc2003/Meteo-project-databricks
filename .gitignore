@@ -221,3 +221,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local staging data and Databricks Asset Bundle cache
+data/
+.databricks/
