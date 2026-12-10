@@ -1,0 +1,46 @@
+resources:
+  jobs:
+    meteo_end_to_end_job:
+      name: "[${bundle.target}] meteo_project_orchestration"
+      max_concurrent_runs: 1
+
+      schedule:
+        quartz_cron_expression: "0 0 6 * * ?"
+        timezone_id: "America/Costa_Rica"
+        pause_status: "PAUSED"
+
+      tags:
+        project: meteo_project
+        environment: ${bundle.target}
+        managed_by: databricks_asset_bundles
+
+      tasks:
+        - task_key: run_meteo_pipeline
+          max_retries: 2
+          min_retry_interval_millis: 30000
+          pipeline_task:
+            pipeline_id: ${resources.pipelines.meteo_dlt_pipeline.id}
+            full_refresh: false
+
+        - task_key: governance_and_sp_validation
+          depends_on:
+            - task_key: run_meteo_pipeline
+          max_retries: 1
+          notebook_task:
+            notebook_path: ../notebooks/04_gobernanza_y_sp.sql
+            source: WORKSPACE
+            base_parameters:
+              catalog_name: ${var.catalog_name}
+              target_schema: ${var.target_schema}
+              sp_client_id: ${var.sp_client_id}
+
+        - task_key: observability_and_optimization
+          depends_on:
+            - task_key: governance_and_sp_validation
+          max_retries: 1
+          notebook_task:
+            notebook_path: ../notebooks/05_observabilidad_y_optimizacion.sql
+            source: WORKSPACE
+            base_parameters:
+              catalog_name: ${var.catalog_name}
+              target_schema: ${var.target_schema}

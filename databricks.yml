@@ -1,0 +1,36 @@
+bundle:
+  name: meteo_project_uc
+
+include:
+  - resources/*.yml
+
+variables:
+  catalog_name:
+    description: "Catálogo principal en Unity Catalog"
+    default: "meteo_project"
+  target_schema:
+    description: "Esquema destino según el entorno (dev o prod)"
+  sp_client_id:
+    description: "Application ID (UUID) del Service Principal Meteo-project"
+    default: "349a8f77-eb90-4736-a017-a9f89add7d57"
+
+targets:
+  dev:
+    mode: development
+    default: true
+    workspace:
+      host: https://dbc-ae623589-6990.cloud.databricks.com
+      profile: dev
+    variables:
+      target_schema: "meteo_project_dev"
+
+  prod:
+    mode: production
+    workspace:
+      host: https://dbc-ae623589-6990.cloud.databricks.com
+      profile: prod
+      root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/prod
+    run_as:
+      service_principal_name: ${var.sp_client_id}
+    variables:
+      target_schema: "meteo_project_prod"
