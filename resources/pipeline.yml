@@ -1,0 +1,16 @@
+resources:
+  pipelines:
+    meteo_dlt_pipeline:
+      name: "[${bundle.target}] meteo_project_pipeline"
+      catalog: ${var.catalog_name}
+      schema: ${var.target_schema}
+      serverless: true
+      channel: CURRENT
+      continuous: false
+      libraries:
+        - file:
+            path: ../src/pipeline_dlt.sql
+      configuration:
+        bundle.target: ${bundle.target}
+        catalog_name: ${var.catalog_name}
+        target_schema: ${var.target_schema}
