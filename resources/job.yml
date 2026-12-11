@@ -22,21 +22,31 @@ resources:
             pipeline_id: ${resources.pipelines.meteo_dlt_pipeline.id}
             full_refresh: false
 
-        - task_key: governance_and_sp_validation
+        - task_key: silver_metrics_star_schema
           depends_on:
             - task_key: run_meteo_pipeline
           max_retries: 1
           notebook_task:
-            notebook_path: ../notebooks/04_gobernanza_y_sp.sql
+            notebook_path: ../notebooks/03_silver_metrics_y_star_schema.sql
             source: WORKSPACE
             base_parameters:
               catalog_name: ${var.catalog_name}
               target_schema: ${var.target_schema}
-              sp_client_id: ${var.sp_client_id}
+
+        - task_key: sp_validation
+          depends_on:
+            - task_key: silver_metrics_star_schema
+          max_retries: 1
+          notebook_task:
+            notebook_path: ../notebooks/04b_validacion_lector_sp.sql
+            source: WORKSPACE
+            base_parameters:
+              catalog_name: ${var.catalog_name}
+              target_schema: ${var.target_schema}
 
         - task_key: observability_and_optimization
           depends_on:
-            - task_key: governance_and_sp_validation
+            - task_key: sp_validation
           max_retries: 1
           notebook_task:
             notebook_path: ../notebooks/05_observabilidad_y_optimizacion.sql
