@@ -69,8 +69,19 @@ FROM STREAM read_files(
 -- -----------------------------------------------------------------------------
 
 CREATE OR REFRESH STREAMING TABLE dim_location (
+  location_id STRING NOT NULL,
+  city_id STRING,
+  city_name STRING,
+  country STRING,
+  country_code STRING,
+  region STRING,
+  latitude DOUBLE,
+  longitude DOUBLE,
+  timezone STRING,
+  updated_at TIMESTAMP,
   CONSTRAINT pk_location_not_null EXPECT (location_id IS NOT NULL) ON VIOLATION DROP ROW,
-  CONSTRAINT valid_coordinates EXPECT (latitude BETWEEN -90.0 AND 90.0 AND longitude BETWEEN -180.0 AND 180.0) ON VIOLATION DROP ROW
+  CONSTRAINT valid_coordinates EXPECT (latitude BETWEEN -90.0 AND 90.0 AND longitude BETWEEN -180.0 AND 180.0) ON VIOLATION DROP ROW,
+  CONSTRAINT pk_dim_location PRIMARY KEY (location_id) RELY
 )
 COMMENT "Gold Location Dimension (PK: location_id). Governs geospatial & country-level filtering."
 TBLPROPERTIES (
@@ -100,10 +111,12 @@ SEQUENCE BY updated_at
 STORED AS SCD TYPE 1;
 
 -- -----------------------------------------------------------------------------
--- 3. SILVER LAYER: Flattened, Cleaned & Enriched Hourly Weather (Streaming Table)
+-- 3. SILVER LAYER: Flattened, Cleaned & Enriched Hourly Weather (Materialized View)
+--    Materialized view so deduplication by business key (city_id, event_timestamp)
+--    is deterministic over the full dataset: keeps the latest extracted_at per key.
 -- -----------------------------------------------------------------------------
 
-CREATE OR REFRESH STREAMING TABLE silver_weather_clean (
+CREATE OR REFRESH MATERIALIZED VIEW silver_weather_clean (
   CONSTRAINT valid_city_id EXPECT (city_id IS NOT NULL) ON VIOLATION DROP ROW,
   CONSTRAINT valid_event_timestamp EXPECT (event_timestamp IS NOT NULL) ON VIOLATION DROP ROW,
   CONSTRAINT valid_temperature_warn EXPECT (temperature_2m BETWEEN -60.0 AND 60.0),
@@ -129,7 +142,7 @@ WITH exploded_weather AS (
         w.hourly.wind_speed_10m
       )
     ) AS obs
-  FROM STREAM(bronze_weather_raw) w
+  FROM bronze_weather_raw w
 )
 SELECT
   e.city_id,
@@ -150,14 +163,26 @@ SELECT
   e.ingested_at
 FROM exploded_weather e
 LEFT JOIN dim_location l
-  ON e.city_id = l.city_id;
+  ON e.city_id = l.city_id
+QUALIFY ROW_NUMBER() OVER (PARTITION BY e.city_id, TRY_CAST(e.obs.time AS TIMESTAMP) ORDER BY e.extracted_at DESC) = 1;
 
 -- -----------------------------------------------------------------------------
 -- 4. GOLD LAYER: Date Dimension & Fact Table (Star Schema)
 -- -----------------------------------------------------------------------------
 
 CREATE OR REFRESH MATERIALIZED VIEW dim_date (
-  CONSTRAINT pk_date_not_null EXPECT (date_key IS NOT NULL) ON VIOLATION DROP ROW
+  date_key INT NOT NULL,
+  full_date DATE,
+  year INT,
+  quarter INT,
+  month INT,
+  month_name STRING,
+  day INT,
+  day_of_week INT,
+  day_name STRING,
+  is_weekend BOOLEAN,
+  CONSTRAINT pk_date_not_null EXPECT (date_key IS NOT NULL) ON VIOLATION DROP ROW,
+  CONSTRAINT pk_dim_date PRIMARY KEY (date_key) RELY
 )
 COMMENT "Gold Date Dimension (PK: date_key in YYYYMMDD format)"
 TBLPROPERTIES (
@@ -178,16 +203,30 @@ SELECT DISTINCT
 FROM silver_weather_clean
 WHERE event_timestamp IS NOT NULL;
 
-CREATE OR REFRESH STREAMING TABLE fact_weather_hourly (
+CREATE OR REFRESH MATERIALIZED VIEW fact_weather_hourly (
+  weather_event_id STRING NOT NULL,
+  location_id STRING NOT NULL,
+  date_key INT NOT NULL,
+  event_timestamp TIMESTAMP,
+  event_hour INT,
+  temperature_2m DOUBLE,
+  relative_humidity_2m DOUBLE,
+  precipitation DOUBLE,
+  wind_speed_10m DOUBLE,
+  extracted_at TIMESTAMP,
+  source_file STRING,
   CONSTRAINT pk_weather_event_id EXPECT (weather_event_id IS NOT NULL) ON VIOLATION DROP ROW,
   CONSTRAINT fk_location_id EXPECT (location_id IS NOT NULL) ON VIOLATION DROP ROW,
   CONSTRAINT fk_date_key EXPECT (date_key IS NOT NULL) ON VIOLATION DROP ROW,
   CONSTRAINT valid_temperature_range EXPECT (temperature_2m BETWEEN -60.0 AND 60.0) ON VIOLATION DROP ROW,
   CONSTRAINT valid_humidity_range EXPECT (relative_humidity_2m BETWEEN 0.0 AND 100.0) ON VIOLATION DROP ROW,
   CONSTRAINT valid_precipitation EXPECT (precipitation >= 0.0) ON VIOLATION DROP ROW,
-  CONSTRAINT valid_wind_speed EXPECT (wind_speed_10m >= 0.0) ON VIOLATION DROP ROW
+  CONSTRAINT valid_wind_speed EXPECT (wind_speed_10m >= 0.0) ON VIOLATION DROP ROW,
+  CONSTRAINT pk_fact_weather_hourly PRIMARY KEY (weather_event_id) RELY,
+  CONSTRAINT fk_fact_location FOREIGN KEY (location_id) REFERENCES dim_location (location_id) RELY,
+  CONSTRAINT fk_fact_date FOREIGN KEY (date_key) REFERENCES dim_date (date_key) RELY
 )
-COMMENT "Gold Fact Table: Hourly weather observations with strict data quality enforcement"
+COMMENT "Gold Fact Table: Hourly weather observations with strict data quality enforcement (star schema: FKs to dim_location and dim_date)"
 CLUSTER BY (location_id, date_key)
 TBLPROPERTIES (
   "quality" = "gold"
@@ -205,6 +244,6 @@ SELECT
   s.wind_speed_10m,
   s.extracted_at,
   s.source_file
-FROM STREAM(silver_weather_clean) s
+FROM silver_weather_clean s
 INNER JOIN dim_location dl
   ON s.city_id = dl.city_id;
