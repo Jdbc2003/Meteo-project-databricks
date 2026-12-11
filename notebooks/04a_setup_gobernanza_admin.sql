@@ -5,6 +5,7 @@
 -- MAGIC Este notebook aplica la gobernanza fina de Unity Catalog sobre la capa Gold. Debe ejecutarlo manualmente un administrador (dueño del catálogo meteo_project), una vez por entorno y después de cada update del pipeline que reconstruya las tablas Gold. Queda fuera del job de orquestación porque el job de producción corre con el Service Principal Meteo-project (run_as del DAB) y este no puede auto-otorgarse privilegios.
 -- MAGIC
 -- MAGIC Configura:
+-- MAGIC 0. dim_location como tabla Delta real, creada aquí fuera del pipeline (los row filters / column masks no aplican a materialized views, y el pipeline no debe leer tablas gobernadas). Data maestro: se refresca solo cuando cambia locations_master.
 -- MAGIC 1. Tags de sensibilidad sobre las columnas geoespaciales de dim_location (C3).
 -- MAGIC 2. Tabla de mapeo country_access_mapping que asigna países a principals (C3).
 -- MAGIC 3. Row filter fn_filter_country_by_sp controlado por la tabla de mapeo (C3).
@@ -21,6 +22,46 @@ CREATE WIDGET TEXT sp_client_id DEFAULT '349a8f77-eb90-4736-a017-a9f89add7d57';
 
 USE CATALOG IDENTIFIER(:catalog_name);
 USE SCHEMA IDENTIFIER(:target_schema);
+
+-- COMMAND ----------
+
+-- MAGIC %md
+-- MAGIC ## 0. Dimensión dim_location: tabla Delta real (fuera del pipeline)
+-- MAGIC
+-- MAGIC Se crea aquí (no en el pipeline SDP) como tabla Delta real con PK RELY, deduplicando locations_master por city_id (última versión por updated_at). Motivos: los row filters y column masks de Unity Catalog no se pueden aplicar sobre materialized views (ALTER TABLE los rechaza), y si el pipeline mantuviera esta tabla gobernada, su refresh la filtraría cuando el dueño del pipeline esté en el mapeo (verificado empíricamente). Tampoco se declaran CHECK constraints aquí porque UC no permite row filters sobre tablas con CHECKs; la calidad de coordenadas ya está cubierta en el pipeline. El pipeline nunca lee dim_location: silver enriquece desde bronze_locations_raw y fact toma location_id de silver.city_id; el FK del fact queda declarado (RELY). Es data maestro: se re-ejecuta esta sección solo cuando cambia locations_master.
+
+-- COMMAND ----------
+
+CREATE OR REPLACE TABLE dim_location (
+  location_id STRING NOT NULL COMMENT 'PK: city_id',
+  city_id STRING,
+  city_name STRING,
+  country STRING,
+  country_code STRING,
+  region STRING,
+  latitude DOUBLE,
+  longitude DOUBLE,
+  timezone STRING,
+  updated_at TIMESTAMP,
+  CONSTRAINT pk_dim_location PRIMARY KEY (location_id) RELY
+)
+COMMENT 'Gold Location Dimension (PK: location_id). Governs geospatial & country-level filtering. Master data maintained by the admin (notebook 04a), not by the pipeline.';
+
+INSERT INTO dim_location
+SELECT
+  city_id AS location_id,
+  city_id,
+  city_name,
+  country,
+  country_code,
+  region,
+  latitude,
+  longitude,
+  timezone,
+  updated_at
+FROM bronze_locations_raw
+WHERE city_id IS NOT NULL
+QUALIFY ROW_NUMBER() OVER (PARTITION BY city_id ORDER BY updated_at DESC, ingested_at DESC) = 1;
 
 -- COMMAND ----------
 

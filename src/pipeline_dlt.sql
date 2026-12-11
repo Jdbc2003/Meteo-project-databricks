@@ -64,51 +64,18 @@ FROM STREAM read_files(
 );
 
 -- -----------------------------------------------------------------------------
--- 2. GOLD DIMENSION (Location): Streaming Table via APPLY CHANGES (Deduplicated)
---    Created as a real Delta table so UC Row Filters & Column Masks apply.
+-- 2. GOLD DIMENSION (Location): real Delta table created by the admin notebook
+--    notebooks/04a_setup_gobernanza_admin.sql (NOT a pipeline dataset).
+--    Reason: UC row filters / column masks only apply to real Delta tables
+--    (ALTER TABLE rejects materialized views), and a pipeline-maintained
+--    governed table gets silently filtered during refresh when the pipeline
+--    owner is mapped in country_access_mapping (verified empirically:
+--    fact 287->47 rows, dim_location 6->1). The pipeline therefore never reads
+--    nor maintains dim_location: silver enriches from bronze_locations_raw and
+--    fact takes location_id from silver.city_id; the fact FK (RELY) remains
+--    declared. dim_location is stable master data, refreshed by the admin
+--    only when locations_master changes.
 -- -----------------------------------------------------------------------------
-
-CREATE OR REFRESH STREAMING TABLE dim_location (
-  location_id STRING NOT NULL,
-  city_id STRING,
-  city_name STRING,
-  country STRING,
-  country_code STRING,
-  region STRING,
-  latitude DOUBLE,
-  longitude DOUBLE,
-  timezone STRING,
-  updated_at TIMESTAMP,
-  CONSTRAINT pk_location_not_null EXPECT (location_id IS NOT NULL) ON VIOLATION DROP ROW,
-  CONSTRAINT valid_coordinates EXPECT (latitude BETWEEN -90.0 AND 90.0 AND longitude BETWEEN -180.0 AND 180.0) ON VIOLATION DROP ROW,
-  CONSTRAINT pk_dim_location PRIMARY KEY (location_id) RELY
-)
-COMMENT "Gold Location Dimension (PK: location_id). Governs geospatial & country-level filtering."
-TBLPROPERTIES (
-  "quality" = "gold",
-  "delta.enableChangeDataFeed" = "true"
-);
-
-CREATE TEMPORARY STREAMING LIVE VIEW v_locations_prepared AS
-SELECT
-  city_id AS location_id,
-  city_id,
-  city_name,
-  country,
-  country_code,
-  region,
-  latitude,
-  longitude,
-  timezone,
-  updated_at
-FROM STREAM(bronze_locations_raw)
-WHERE city_id IS NOT NULL;
-
-APPLY CHANGES INTO LIVE.dim_location
-FROM STREAM(LIVE.v_locations_prepared)
-KEYS (location_id)
-SEQUENCE BY updated_at
-STORED AS SCD TYPE 1;
 
 -- -----------------------------------------------------------------------------
 -- 3. SILVER LAYER: Flattened, Cleaned & Enriched Hourly Weather (Materialized View)
@@ -162,7 +129,20 @@ SELECT
   e.source_file,
   e.ingested_at
 FROM exploded_weather e
-LEFT JOIN dim_location l
+LEFT JOIN (
+  SELECT
+    city_id,
+    city_name,
+    country,
+    country_code,
+    region,
+    latitude,
+    longitude,
+    timezone
+  FROM bronze_locations_raw
+  WHERE city_id IS NOT NULL
+  QUALIFY ROW_NUMBER() OVER (PARTITION BY city_id ORDER BY updated_at DESC, ingested_at DESC) = 1
+) l
   ON e.city_id = l.city_id
 QUALIFY ROW_NUMBER() OVER (PARTITION BY e.city_id, TRY_CAST(e.obs.time AS TIMESTAMP) ORDER BY e.extracted_at DESC) = 1;
 
@@ -234,7 +214,7 @@ TBLPROPERTIES (
 AS
 SELECT
   SHA2(CONCAT_WS('|', s.city_id, DATE_FORMAT(s.event_timestamp, 'yyyy-MM-dd HH:mm:ss')), 256) AS weather_event_id,
-  dl.location_id,
+  s.city_id AS location_id,
   CAST(DATE_FORMAT(CAST(s.event_timestamp AS DATE), 'yyyyMMdd') AS INT) AS date_key,
   s.event_timestamp,
   HOUR(s.event_timestamp) AS event_hour,
@@ -244,6 +224,4 @@ SELECT
   s.wind_speed_10m,
   s.extracted_at,
   s.source_file
-FROM silver_weather_clean s
-INNER JOIN dim_location dl
-  ON s.city_id = dl.city_id;
+FROM silver_weather_clean s;
