@@ -17,24 +17,26 @@ flowchart LR
 
     subgraph LAKEFLOW["Lakeflow Spark Declarative Pipeline (Serverless)"]
         direction LR
-        B1["Bronze: bronze_weather_raw (STREAM read_files)"] --> S["Silver: silver_weather_clean (Explode, Dedup, Expectations)"]
-        B2["Bronze: bronze_locations_raw (STREAM read_files)"] --> S
-        S --> DL["Gold: dim_location (PK: location_id)"]
-        S --> DD["Gold: dim_date (PK: date_key)"]
-        S --> F["Gold: fact_weather_hourly (PK: weather_event_id, Strict DROP ROW)"]
-        DL --> F
+        B1["Bronze: bronze_weather_raw (ST — STREAM read_files)"] --> S["Silver: silver_weather_clean (MV — Explode, Expectations, Dedup)"]
+        B2["Bronze: bronze_locations_raw (ST — STREAM read_files)"] -->|"enriquece por city_id (subquery dedup)"| S
+        S --> DD["Gold: dim_date (MV — PK: date_key)"]
+        S --> F["Gold: fact_weather_hourly (MV — PK: weather_event_id, FK RELY a dim_location, CLUSTER BY)"]
         DD --> F
     end
 
     VOL --> B1
     VOL --> B2
 
-    subgraph GOV["Unity Catalog Governance & Observability"]
+    DL["Gold: dim_location — tabla Delta real (PK: location_id) creada por el ADMIN en 04a, FUERA del pipeline"]
+    DL -->|"FK informativa (RELY)"| F
+
+    subgraph GOV["Gobernanza UC (04a admin) + Validación SP (04b) + Observabilidad (05)"]
         direction TB
-        G1["04_gobernanza_y_sp.sql (Tags, Row Filter, Column Mask, SP Validation)"]
-        G2["05_observabilidad_y_optimizacion.sql (Liquid Clustering, OPTIMIZE, System Tables)"]
+        G1["04a: tags pii_geo, country_access_mapping, Row Filter (country), Column Mask (coords), Grants mínimo privilegio"]
+        G2["Job: run_meteo_pipeline → 03 → 04b (sp_validation) → 05"]
     end
 
+    G1 -.->|"filter + mask solo sobre tablas reales"| DL
     F --> G1
     G1 --> G2
 ```
@@ -57,19 +59,62 @@ flowchart LR
 - **Bronze (`bronze_weather_raw`, `bronze_locations_raw`):** Streaming tables using `STREAM read_files(...)` with `schemaHints`, `pathGlobFilter`, and `_metadata.file_path` lineage tracking.
 - **Silver (`silver_weather_clean`):** Flattens nested Open-Meteo hourly arrays via `ARRAYS_ZIP` + `EXPLODE`, casts types safely, deduplicates by `(city_id, event_timestamp)` using `QUALIFY ROW_NUMBER()`, and enriches with location metadata.
 - **Gold Star Schema:**
-  - `dim_location` (PK: `location_id`)
-  - `dim_date` (PK: `date_key`)
-  - `fact_weather_hourly` (PK: `weather_event_id`, FKs: `location_id`, `date_key`) with strict `ON VIOLATION DROP ROW` expectations on physical bounds (`temperature_2m BETWEEN -60 AND 60`, `relative_humidity_2m BETWEEN 0 AND 100`, `precipitation >= 0`, `wind_speed_10m >= 0`).
+  - `dim_location` — **tabla Delta real creada por el administrador en el notebook 04a** (fuera del pipeline; PK: `location_id`). El pipeline **nunca la lee**: los row filters/column masks solo se pueden adjuntar a tablas reales (ALTER TABLE rechaza MVs) y un pipeline que mantuviera su propia tabla gobernada corrompería el refresh cuando su dueño (`run_as`, en prod el SP) esté mapeado (hallazgo empírico del proyecto, ver Decisiones de diseño). La FK del fact queda declarada `RELY`.
+  - `dim_date` (MV, PK: `date_key`)
+  - `fact_weather_hourly` (MV, PK: `weather_event_id`, FKs RELY: `location_id` → `dim_location`, `date_key` → `dim_date`, `CLUSTER BY (location_id, date_key)`) con expectations estrictas `ON VIOLATION DROP ROW` sobre límites físicos (`temperature_2m BETWEEN -60 AND 60`, `relative_humidity_2m BETWEEN 0 AND 100`, `precipitation >= 0`, `wind_speed_10m >= 0`); `location_id` se toma de `silver.city_id` sin join a la dimensión gobernada.
 
-### 4. Unity Catalog Governance & Service Principal Validation (`notebooks/04_gobernanza_y_sp.sql`)
-- **Column Tags:** Marks `latitude` and `longitude` with `sensitivity = 'pii_geo'` and `classification = 'restricted'`.
-- **Row-Level Security (Row Filter):** `fn_filter_country_by_sp` backed by `country_access_mapping` restricts the `Meteo-project` Service Principal to **`Costa Rica`** records only, while unmapped administrators retain full visibility across all 6 countries.
-- **Dynamic Data Masking (Column Mask):** `fn_mask_coordinates` rounds `latitude` and `longitude` to integer degrees for the Service Principal, hiding exact geospatial precision.
+### 4. Unity Catalog Governance & Service Principal Validation (`notebooks/04a_setup_gobernanza_admin.sql` + `notebooks/04b_validacion_lector_sp.sql`)
+- **04a (manual del administrador, fuera del job):** crea `dim_location` como tabla Delta real y aplica la gobernanza fina sobre la capa Gold. El job corre con `run_as` el Service Principal y este no puede auto-otorgarse privilegios, por eso 04a es un paso manual por entorno.
+- **Column Tags:** marca `latitude` y `longitude` con `sensitivity = 'pii_geo'` y `classification = 'restricted'`.
+- **Row-Level Security (Row Filter):** `fn_filter_country_by_sp`, respaldado por la tabla de mapeo `country_access_mapping` (no lógica fija), restringe al Service Principal `Meteo-project` a los registros de **Costa Rica**; los administradores sin mapeo conservan visibilidad completa. Los filters/masks aplican también al dueño de la tabla (verificado empíricamente).
+- **Dynamic Data Masking (Column Mask):** `fn_mask_coordinates` redondea `latitude`/`longitude` al grado entero para cualquier principal mapeado (incluido el SP), ocultando la precisión geoespacial exacta.
+- **Least Privilege:** el SP recibe `USE CATALOG/SCHEMA` + `SELECT` solo sobre `dim_location`, `dim_date`, `fact_weather_hourly` y `country_access_mapping` (necesaria porque el filter/mask evalúa `current_user()` con los derechos del invocador), más `SELECT` sobre Bronze/Silver y `MODIFY` sobre `bronze_weather_raw` únicamente porque las tareas 03/05 del job corren con `run_as` el SP.
+- **04b (tarea `sp_validation` del job):** valida el perfil del SP — `SHOW GRANTS`, `dim_location` filtrada a Costa Rica con coordenadas redondeadas y joins al fact.
 
 ### 5. Delta Lake Optimization & System Tables Observability (`notebooks/05_observabilidad_y_optimizacion.sql`)
-- Applies **Liquid Clustering** (`CLUSTER BY (location_id, date_key)`) and `OPTIMIZE` on `fact_weather_hourly`.
-- Inspects physical storage layout and Delta transaction logs via `DESCRIBE DETAIL` and `DESCRIBE HISTORY`.
-- Queries `system.access.audit` and `system.lakeflow.job_run_timeline` for security auditing and job SLA monitoring.
+- **Liquid Clustering** declarado en la MV `fact_weather_hourly` (`CLUSTER BY (location_id, date_key)`; evidencia: `SHOW CREATE TABLE`). Las MVs se mantienen y reclusterean automáticamente y no soportan `OPTIMIZE`, por lo que el `OPTIMIZE` manual se ejecuta sobre la streaming table `bronze_weather_raw` (el commit queda evidenciado en `DESCRIBE HISTORY`).
+- **`DESCRIBE DETAIL` / `DESCRIBE HISTORY`** sobre `bronze_weather_raw` (las MVs no son aceptadas por estos comandos).
+- **System Tables:** auditoría de accesos (`system.access.audit`) y línea de tiempo de jobs (`system.lakeflow.job_run_timeline`) consultadas a través de vistas compartidas (`workspace.default.vw_system_access_audit` / `vw_system_job_run_timeline`), de modo que el SP del job pueda leer la evidencia sin permisos directos sobre el schema `system`.
+
+---
+
+## Cumplimiento de la Rúbrica (10%)
+
+> Los opcionales NO sustituyen componentes obligatorios no presentados.
+
+| Ítem | Requisito (PDF) | Dónde se cumple | Evidencia verificada |
+| --- | --- | --- | --- |
+| **V1** | Carga incremental por lotes | `scripts/extract_open_meteo.py` + Auto Loader (`STREAM read_files`) | Notebook 03 §1: conteo por `source_file` (batch 1: SJO/PTY/BOG; batch 2: MEX/LIM/SCL + archivo con fila mala) |
+| **V2** (obligatorio, 25%) | Tipificación + manejo de nulos + dedup por clave de negocio | `silver_weather_clean` (MV) | Notebook 03 §2: antes (bronze explotado con nulos) vs. después (288 filas, 0 nulos, dedup `(city_id, event_timestamp)` con `QUALIFY` + `TRY_CAST`) |
+| **C1** | Capa Gold + ≥2 reglas de calidad + fila mala rechazada | `fact_weather_hourly` (MV) | 4 expectations en silver + 7 en fact (`ON VIOLATION DROP ROW`); San José 47 filas vs. 48 del resto: la fila inyectada (`city_id` null, temp 999.9) fue rechazada |
+| **C2** | Job ≥3 tareas + dependencias + retries + trigger + corrida exitosa | `resources/job.yml` | 4 tareas encadenadas (`run_meteo_pipeline` → `03` → `04b` → `05`), `max_retries` 2/1/1/1 con intervalos de 30 s, schedule 06:00 America/Costa_Rica (pausado) + disparo manual; dev run `663551965938570` SUCCESS 4/4 y prod run `363018334104268` SUCCESS 4/4 con `run_as` SP |
+| **C3** | Schemas por entorno + least privilege (SHOW GRANTS) + row filter/column mask con tabla de mapeo + tags | Notebooks 04a (admin) / 04b (SP) | `meteo_project_dev` / `meteo_project_prod`; grants de mínimo privilegio al SP; `country_access_mapping` + `fn_filter_country_by_sp` (SP → Costa Rica) + `fn_mask_coordinates` (redondeo a grado); tags `pii_geo`/`restricted` en coordenadas |
+| **C4** | Git + branch + PR merged a main + DAB con dev y prod | Repo + `databricks.yml` | Branch `feat/meteo-project-dab` → PR a `main`; targets `dev`/`prod` desplegados (prod con `run_as` SP y recursos adoptados vía `bundle deployment bind`) |
+| **C5** | System tables + liquid clustering con OPTIMIZE + DESCRIBE DETAIL/HISTORY | Notebook 05 | Vistas `vw_system_access_audit` / `vw_system_job_run_timeline`; `OPTIMIZE bronze_weather_raw`; `DESCRIBE DETAIL/HISTORY` de bronze; `SHOW CREATE TABLE fact_weather_hourly` con `CLUSTER BY (location_id, date_key)` |
+| **Opcional 02** | Service Principal con perfil de lectura | Notebook 04b | Tarea `sp_validation` del job prod ejecutada por el SP (`349a8f77-…`): SHOW GRANTS, `dim_location` solo Costa Rica, coordenadas redondeadas |
+| **Opcional 06** | Star schema con PK/FK | `src/pipeline_dlt.sql` | PK `RELY` en las 3 tablas gold + FKs `RELY` del fact (evidencia `SHOW CREATE TABLE`) |
+| **Opcional 08** | Spark Declarative Pipeline | `resources/pipeline.yml` | Pipeline serverless con 2 streaming tables + 3 materialized views, expectations y dedup declarativo |
+| **Opcional 09** | Sección de agentes en el README | Sección siguiente | — |
+
+## Desarrollo Asistido por Agentes (Opcional 09)
+
+El proyecto fue desarrollado con asistencia de **Genie Code** (agente de IA de Databricks operando directamente sobre el workspace) para diseño, implementación, depuración y operación:
+
+- **Diseño del pipeline SDP** en SQL: streaming tables con Auto Loader, materialized views, expectations, dedup declarativo, PK/FK `RELY` y liquid clustering en línea.
+- **Ingeniería de gobernanza:** row filter y column mask gobernados por la tabla de mapeo `country_access_mapping` (en vez de lógica fija por principal), tags de sensibilidad y perfil de mínimo privilegio con grants explícitos.
+- **Hallazgo empírico crítico** (descubierto con pruebas controladas): los row filters/column masks de Unity Catalog aplican también al dueño de la tabla; un pipeline que MANTIENE una tabla gobernada corrompe su propio refresh cuando su dueño (en prod, el SP `run_as`) está en el mapeo (fact 287→47, dim 6→1). El diseño final — `dim_location` como tabla Delta real creada por el admin y pipeline que nunca la lee — se validó repitiendo la prueba de corrupción en dev y en prod: los conteos quedaron intactos (288/287/6/2).
+- **Resolución de bloqueos de plataforma** documentados en este README: adopción de recursos prod con `bundle deployment bind`, permisos por-recurso en DAB, incompatibilidades CHECK↔row-filter y MV↔ALTER TABLE, RTAS sin constraints, widgets cuyo default no resetea el valor runtime y re-materialización de notebooks en carpetas Git.
+- **Operación end-to-end:** ejecución de notebooks de gobernanza, updates del pipeline (incl. full refresh), corridas de jobs dev/prod y verificación de conteos e integridad FK.
+
+## Decisiones de diseño y hallazgos de plataforma
+
+1. **Schemas por entorno** (`meteo_project_dev` / `meteo_project_prod`) en el catálogo `meteo_project`, con landing en un UC Volume dedicado.
+2. **Silver/fact/dim_date como materialized views:** recomputan determinísticamente el dedup (`QUALIFY ROW_NUMBER()`) y las reglas de calidad en cada refresh, sin estado interno que driftar.
+3. **`dim_location` fuera del pipeline** (tabla Delta real creada en 04a) por dos razones verificadas: (a) UC solo permite adjuntar row filters/column masks a tablas reales; (b) un pipeline que mantiene una tabla gobernada la leería con el contexto de su dueño y, estando mapeado (caso prod: SP), corrompería el refresh. El pipeline enriquece silver desde `bronze_locations_raw` y `fact` toma `location_id` de `silver.city_id`; la FK queda `RELY`.
+4. **`run_as` SP en prod** (DAB): pipeline y job de producción son propiedad del SP. 04a queda fuera del job porque el SP no puede auto-otorgarse privilegios; lo ejecuta manualmente el admin, una vez por entorno y tras cada rebuild del Gold.
+5. **Orden de bootstrap** (entorno nuevo o tras DROP de tablas Gold): deploy DAB → ejecutar 04a (crea `dim_location` + gobernanza) → update del pipeline (full refresh tras drops) → job. El update de prod requiere que `dim_location` exista para resolver la FK del fact.
+6. **Carpeta Git:** los notebooks commiteados se materializan como objetos Notebook al hacer `git checkout -- <path>`; si quedan como archivos (.sql) y un job no los encuentra, borrarlos y restaurarlos desde HEAD.
+7. **Limitación de permisos DAB/Free Edition:** el PUT de permisos sobre el pipeline prod (propiedad del SP) requiere ser metastore admin; por eso no hay bloque `permissions` top-level y los permisos se declaran por-recurso (job), dejando intactos los del pipeline.
 
 ---
 
@@ -77,15 +122,17 @@ flowchart LR
 
 ```text
 Meteo-project-databricks/
-├── databricks.yml                           # DAB root configuration (dev & prod targets)
+├── databricks.yml                           # DAB root configuration (dev & prod targets, run_as SP en prod)
 ├── resources/
-│   ├── pipeline.yml                         # Lakeflow Spark Declarative Pipeline resource
-│   └── job.yml                              # Lakeflow Job (3 chained tasks, retries, paused schedule)
+│   ├── pipeline.yml                         # Lakeflow SDP pipeline resource (permisos por-recurso)
+│   └── job.yml                              # Lakeflow Job (4 tareas encadenadas, retries, schedule pausado)
 ├── src/
-│   └── pipeline_dlt.sql                     # Bronze -> Silver -> Gold Star Schema SQL pipeline
+│   └── pipeline_dlt.sql                     # Bronze → Silver → Gold (2 ST + 3 MV) SQL pipeline
 ├── notebooks/
-│   ├── 04_gobernanza_y_sp.sql               # UC Tags, Row Filter, Column Mask, SHOW GRANTS & SP tests
-│   └── 05_observabilidad_y_optimizacion.sql # Liquid Clustering, OPTIMIZE & System Tables queries
+│   ├── 03_silver_metrics_y_star_schema.sql  # Evidencia V1/V2 + integridad star schema (Opcional 06)
+│   ├── 04a_setup_gobernanza_admin.sql       # ADMIN: dim_location, tags, mapeo, row filter, column mask, grants
+│   ├── 04b_validacion_lector_sp.sql         # Validación perfil lectura del SP (Opcional 02) — tarea sp_validation
+│   └── 05_observabilidad_y_optimizacion.sql # OPTIMIZE, DESCRIBE DETAIL/HISTORY, system tables (C5)
 ├── scripts/
 │   └── extract_open_meteo.py                # Open-Meteo extractor & UC Volume uploader
 └── README.md
@@ -119,9 +166,20 @@ databricks bundle deploy -t dev
 databricks bundle run meteo_end_to_end_job -t dev
 ```
 
-### Step 4: Deploy and Run in Production (`prod` via Service Principal)
+### Step 4: Governance setup (`04a`, manual del admin — una vez por entorno)
+
+Ejecutar `notebooks/04a_setup_gobernanza_admin` con `target_schema` del entorno (en prod, ajustar el **valor runtime** del widget a `meteo_project_prod`, no solo el default). Crea `dim_location`, tags, mapping, filter, mask y grants.
+
+### Step 5: Deploy and Refresh in Production (`prod` via Service Principal)
 ```bash
-databricks bundle validate -t prod
 databricks bundle deploy -t prod
+# Si los recursos prod ya existían con otro estado del bundle, adoptarlos con:
+# databricks bundle deployment bind meteo_dlt_pipeline <pipeline_id> -t prod
+# databricks bundle deployment bind meteo_end_to_end_job <job_id> -t prod
+```
+Tras el deploy, disparar un update del pipeline (full refresh si se dropearon tablas Gold) y verificar conteos. **Orden obligatorio:** 04a antes del update de prod, para que la FK del fact resuelva `dim_location`.
+
+### Step 6: Run the End-to-End Lakeflow Job (`prod`, run_as Service Principal)
+```bash
 databricks bundle run meteo_end_to_end_job -t prod
 ```

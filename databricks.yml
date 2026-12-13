@@ -14,6 +14,13 @@ variables:
     description: "Application ID (UUID) del Service Principal Meteo-project"
     default: "349a8f77-eb90-4736-a017-a9f89add7d57"
 
+# No top-level permissions block: any top-level entry makes DAB manage permissions
+# for every resource, including the prod pipeline, which is owned by the run_as
+# Service Principal. A permissions PUT on it by the deploying user (not a metastore
+# admin) is rejected (403 "Only metastore admins can change pipeline owner").
+# Permissions are therefore declared per-resource (see resources/job.yml); the
+# pipeline keeps its SP owner's implicit full access.
+
 targets:
   dev:
     mode: development

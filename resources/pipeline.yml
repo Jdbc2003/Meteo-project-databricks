@@ -7,6 +7,12 @@ resources:
       serverless: true
       channel: CURRENT
       continuous: false
+      # No permissions block here: the pipeline is owned by the run_as Service
+      # Principal (run_as_user_name = 349a8f77-...). DAB cannot manage its
+      # permissions with the deploying user (not a metastore admin) — any PUT is
+      # rejected with 403 "Only metastore admins can change pipeline owner" — so
+      # the pipeline is deliberately left without a permissions block and the
+      # workspace permissions of the SP owner remain untouched.
       libraries:
         - file:
             path: ../src/pipeline_dlt.sql

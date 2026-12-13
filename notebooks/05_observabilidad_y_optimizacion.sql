@@ -3,8 +3,8 @@
 -- MAGIC # 05 — Observability & Delta Lake Optimization
 -- MAGIC
 -- MAGIC This notebook performs:
--- MAGIC 1. **Liquid Clustering & `OPTIMIZE`** on `fact_weather_hourly`.
--- MAGIC 2. **Storage & Lineage Inspection** via `DESCRIBE DETAIL` and `DESCRIBE HISTORY`.
+-- MAGIC 1. **Liquid Clustering & `OPTIMIZE`** on `bronze_weather_raw` (manual OPTIMIZE evidence; materialized views are maintained automatically by the pipeline and do not support OPTIMIZE).
+-- MAGIC 2. **Storage & Lineage Inspection** via `DESCRIBE DETAIL` and `DESCRIBE HISTORY` on the `fact_weather_hourly` materialized view (liquid clustering evidence: `CLUSTER BY (location_id, date_key)`).
 -- MAGIC 3. **System Tables Observability** querying shared views over `system.access.audit` and `system.lakeflow.job_run_timeline`.
 -- MAGIC 4. **Medallion Layer Row Count Summary** across Bronze, Silver, and Gold.
 
@@ -21,25 +21,30 @@ USE SCHEMA IDENTIFIER(:target_schema);
 -- COMMAND ----------
 
 -- MAGIC %md
--- MAGIC ## 1. Liquid Clustering & Table Optimization (`fact_weather_hourly`)
--- MAGIC > Liquid Clustering (`CLUSTER BY (location_id, date_key)`) is declared directly on the Streaming Table in `src/pipeline_dlt.sql`.
+-- MAGIC ## 1. Liquid Clustering & Table Optimization (`bronze_weather_raw`)
+-- MAGIC > Liquid Clustering (`CLUSTER BY (location_id, date_key)`) is declared directly on the `fact_weather_hourly` materialized view in `src/pipeline_dlt.sql` (evidence in section 2 via `DESCRIBE DETAIL`: `clusteringColumns`). Materialized views are maintained automatically by the pipeline and do not support `OPTIMIZE`, so the manual `OPTIMIZE` evidence runs on the `bronze_weather_raw` streaming table.
 
 -- COMMAND ----------
 
-OPTIMIZE fact_weather_hourly;
+OPTIMIZE bronze_weather_raw;
 
 -- COMMAND ----------
 
 -- MAGIC %md
--- MAGIC ## 2. Table Metadata & Delta History
+-- MAGIC ## 2. Table Metadata & Delta History (`bronze_weather_raw`) + Liquid Clustering evidence (`fact_weather_hourly`)
+-- MAGIC > DESCRIBE DETAIL and DESCRIBE HISTORY run on the `bronze_weather_raw` streaming table (the OPTIMIZE target; DESCRIBE DETAIL/HISTORY do not accept materialized views). The history shows the OPTIMIZE commit. The liquid clustering evidence for the `fact_weather_hourly` materialized view is `CLUSTER BY (location_id, date_key)` in SHOW CREATE TABLE (materialized views are reclustered automatically by the pipeline).
 
 -- COMMAND ----------
 
-DESCRIBE DETAIL fact_weather_hourly;
+DESCRIBE DETAIL bronze_weather_raw;
 
 -- COMMAND ----------
 
-DESCRIBE HISTORY fact_weather_hourly;
+DESCRIBE HISTORY bronze_weather_raw;
+
+-- COMMAND ----------
+
+SHOW CREATE TABLE fact_weather_hourly;
 
 -- COMMAND ----------
 
