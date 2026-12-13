@@ -2,6 +2,14 @@ resources:
   jobs:
     meteo_end_to_end_job:
       name: "[${bundle.target}] meteo_project_orchestration"
+      # Permissions declared per-resource (no top-level block — see databricks.yml):
+      # the deploying user owns the job (CAN_MANAGE) and the run_as Service
+      # Principal gets CAN_VIEW so it can read deployed files and the job it runs.
+      permissions:
+        - user_name: jdbc3002@gmail.com
+          level: CAN_MANAGE
+        - service_principal_name: ${var.sp_client_id}
+          level: CAN_VIEW
       max_concurrent_runs: 1
 
       schedule:
@@ -22,21 +30,31 @@ resources:
             pipeline_id: ${resources.pipelines.meteo_dlt_pipeline.id}
             full_refresh: false
 
-        - task_key: governance_and_sp_validation
+        - task_key: silver_metrics_star_schema
           depends_on:
             - task_key: run_meteo_pipeline
           max_retries: 1
           notebook_task:
-            notebook_path: ../notebooks/04_gobernanza_y_sp.sql
+            notebook_path: ../notebooks/03_silver_metrics_y_star_schema.sql
             source: WORKSPACE
             base_parameters:
               catalog_name: ${var.catalog_name}
               target_schema: ${var.target_schema}
-              sp_client_id: ${var.sp_client_id}
+
+        - task_key: sp_validation
+          depends_on:
+            - task_key: silver_metrics_star_schema
+          max_retries: 1
+          notebook_task:
+            notebook_path: ../notebooks/04b_validacion_lector_sp.sql
+            source: WORKSPACE
+            base_parameters:
+              catalog_name: ${var.catalog_name}
+              target_schema: ${var.target_schema}
 
         - task_key: observability_and_optimization
           depends_on:
-            - task_key: governance_and_sp_validation
+            - task_key: sp_validation
           max_retries: 1
           notebook_task:
             notebook_path: ../notebooks/05_observabilidad_y_optimizacion.sql
