@@ -155,7 +155,7 @@ ALTER TABLE dim_location ALTER COLUMN longitude SET MASK fn_mask_coordinates;
 -- MAGIC %md
 -- MAGIC ## 5. Grants de mínimo privilegio al Service Principal (Opcional 02)
 -- MAGIC
--- MAGIC Perfil de lectura de mínimo privilegio: el Service Principal recibe USE CATALOG y USE SCHEMA (necesarios para resolver los nombres) y SELECT únicamente sobre dim_location, dim_date, fact_weather_hourly y country_access_mapping (esta última es requerida porque el row filter y el column mask evalúan current_user contra el mapeo con los derechos del invocador). No recibe SELECT sobre las capas Bronze ni Silver: el medallion se transforma dentro del pipeline, que en producción corre con run_as el Service Principal. El Application ID se escribe literal en los GRANT porque la sustitución de widgets no aplica dentro de identificadores con backticks.
+-- MAGIC Perfil de lectura de mínimo privilegio: el Service Principal recibe USE CATALOG y USE SCHEMA (necesarios para resolver los nombres) y SELECT únicamente sobre dim_location, dim_date, fact_weather_hourly y country_access_mapping (esta última es requerida porque el row filter y el column mask evalúan current_user contra el mapeo con los derechos del invocador). Sobre las capas Bronze y Silver el Service Principal sí recibe SELECT y MODIFY (bronze_weather_raw) únicamente porque las tareas 03 y 05 del job de orquestación corren con run_as el Service Principal y deben validar y optimizar esas capas. El Application ID se escribe literal en los GRANT porque la sustitución de widgets no aplica dentro de identificadores con backticks.
 
 -- COMMAND ----------
 
@@ -165,6 +165,19 @@ GRANT SELECT ON TABLE dim_location TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
 GRANT SELECT ON TABLE dim_date TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
 GRANT SELECT ON TABLE fact_weather_hourly TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
 GRANT SELECT ON TABLE country_access_mapping TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
+
+-- Perfil operativo del job de orquestación: las tareas 03 (validación Silver/Gold)
+-- y 05 (observabilidad / OPTIMIZE) corren con run_as el Service Principal y
+-- necesitan lectura de Bronze/Silver, MODIFY para OPTIMIZE y las vistas
+-- compartidas de system tables para la evidencia de auditoría.
+GRANT SELECT ON TABLE bronze_weather_raw TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
+GRANT SELECT ON TABLE bronze_locations_raw TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
+GRANT SELECT ON TABLE silver_weather_clean TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
+GRANT MODIFY ON TABLE bronze_weather_raw TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
+GRANT USE CATALOG ON CATALOG workspace TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
+GRANT USE SCHEMA ON SCHEMA workspace.default TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
+GRANT SELECT ON VIEW workspace.default.vw_system_access_audit TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
+GRANT SELECT ON VIEW workspace.default.vw_system_job_run_timeline TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
 
 -- COMMAND ----------
 

@@ -2,6 +2,14 @@ resources:
   jobs:
     meteo_end_to_end_job:
       name: "[${bundle.target}] meteo_project_orchestration"
+      # Permissions declared per-resource (no top-level block — see databricks.yml):
+      # the deploying user owns the job (CAN_MANAGE) and the run_as Service
+      # Principal gets CAN_VIEW so it can read deployed files and the job it runs.
+      permissions:
+        - user_name: jdbc3002@gmail.com
+          level: CAN_MANAGE
+        - service_principal_name: ${var.sp_client_id}
+          level: CAN_VIEW
       max_concurrent_runs: 1
 
       schedule:
