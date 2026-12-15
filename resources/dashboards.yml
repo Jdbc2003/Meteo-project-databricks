@@ -1,0 +1,15 @@
+# Dashboards de consumo construidos sobre la capa semantica (metric view
+# mv_weather_metrics). Cada archivo apunta por asset_name a la metric view de su
+# esquema (meteo_project_dev / meteo_project_prod), por lo que un mismo archivo
+# sirve para su entorno y las cifras se calculan con MEASURE() en los widgets.
+resources:
+  dashboards:
+    meteo_gold_dashboard_dev:
+      display_name: "Meteo — Consumo Gold LATAM (DEV)"
+      file_path: ../dashboards/meteo_gold_dashboard_dev.lvdash.json
+      warehouse_id: c9ef2b8e833a15d5
+
+    meteo_gold_dashboard_prod:
+      display_name: "Meteo — Consumo Gold LATAM (PROD)"
+      file_path: ../dashboards/meteo_gold_dashboard_prod.lvdash.json
+      warehouse_id: c9ef2b8e833a15d5
