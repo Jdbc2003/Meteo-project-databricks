@@ -35,12 +35,14 @@ jobs:
 
       - name: Generar ~/.databrickscfg desde secrets (fallback robusto de auth)
         run: |
-          {
-            echo "[DEFAULT]"
+          # Perfiles DEFAULT, dev y prod: el target por defecto del bundle es dev
+          # (profile: dev en databricks.yml) y el CLI lo exige al resolver auth.
+          for PROFILE in DEFAULT dev prod; do
+            echo "[$PROFILE]"
             echo "host = $DATABRICKS_HOST"
             echo "client_id = $DATABRICKS_CLIENT_ID"
             echo "client_secret = $DATABRICKS_CLIENT_SECRET"
-          } > "$HOME/.databrickscfg"
+          done > "$HOME/.databrickscfg"
 
       - name: Diagnostico de secrets (presencia, valores enmascarados)
         run: |
