@@ -33,6 +33,12 @@ jobs:
       - name: Instalar Databricks CLI
         uses: databricks/setup-cli@main
 
+      - name: Diagnostico de secrets (presencia, valores enmascarados)
+        run: |
+          echo "DATABRICKS_HOST = ${DATABRICKS_HOST:-<VACIO>}" 
+          echo "DATABRICKS_CLIENT_ID presente: $([ -n "$DATABRICKS_CLIENT_ID" ] && echo SI || echo NO)"
+          echo "DATABRICKS_CLIENT_SECRET presente: $([ -n "$DATABRICKS_CLIENT_SECRET" ] && echo SI || echo NO)"
+
       - name: Verificar autenticacion (M2M como SP)
         run: databricks current-user me
 
