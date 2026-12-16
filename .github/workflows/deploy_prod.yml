@@ -33,6 +33,23 @@ jobs:
       - name: Instalar Databricks CLI
         uses: databricks/setup-cli@main
 
+      - name: Generar ~/.databrickscfg desde secrets (fallback robusto de auth)
+        run: |
+          # Perfiles DEFAULT, dev y prod: el target por defecto del bundle es dev
+          # (profile: dev en databricks.yml) y el CLI lo exige al resolver auth.
+          for PROFILE in DEFAULT dev prod; do
+            echo "[$PROFILE]"
+            echo "host = $DATABRICKS_HOST"
+            echo "client_id = $DATABRICKS_CLIENT_ID"
+            echo "client_secret = $DATABRICKS_CLIENT_SECRET"
+          done > "$HOME/.databrickscfg"
+
+      - name: Diagnostico de secrets (presencia, valores enmascarados)
+        run: |
+          echo "DATABRICKS_HOST = ${DATABRICKS_HOST:-<VACIO>}" 
+          echo "DATABRICKS_CLIENT_ID presente: $([ -n "$DATABRICKS_CLIENT_ID" ] && echo SI || echo NO)"
+          echo "DATABRICKS_CLIENT_SECRET presente: $([ -n "$DATABRICKS_CLIENT_SECRET" ] && echo SI || echo NO)"
+
       - name: Verificar autenticacion (M2M como SP)
         run: databricks current-user me
 

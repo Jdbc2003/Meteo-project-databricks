@@ -2,15 +2,11 @@ resources:
   jobs:
     meteo_end_to_end_job:
       name: "[${bundle.target}] meteo_project_orchestration"
-      # Permissions declared per-resource (no top-level block — see databricks.yml):
-      # the deploying user owns the job (CAN_MANAGE) and the run_as Service
-      # Principal gets CAN_MANAGE so GitHub Actions (auth as the SP) can also
-      # deploy job updates without a human deployer (CI/CD).
-      permissions:
-        - user_name: jdbc3002@gmail.com
-          level: CAN_MANAGE
-        - service_principal_name: ${var.sp_client_id}
-          level: CAN_MANAGE
+      # NOTE: no `permissions` block. The SP (CI/CD deployer) already holds
+      # CAN_MANAGE (granted once, persistent). A DAB permissions PUT replaces
+      # the whole ACL: dropping the owner's IS_OWNER is interpreted as an
+      # ownership change, which only workspace admins may perform -> 403
+      # PERMISSION_DENIED when the CI deploys as the (non-admin) SP.
       max_concurrent_runs: 1
 
       schedule:
