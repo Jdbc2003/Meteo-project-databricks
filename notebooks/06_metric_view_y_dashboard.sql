@@ -1,5 +1,5 @@
 -- Databricks notebook source
--- MAGIC md
+-- MAGIC %md
 -- MAGIC # 06 · Capa semántica: Metric View sobre Gold
 -- MAGIC
 -- MAGIC Crea (o re-crea) la **metric view de Unity Catalog** `mv_weather_metrics`, la capa semántica de consumo del proyecto: define dimensiones y medidas reutilizables sobre el star schema Gold (`fact_weather_hourly` × `dim_location` × `dim_date`) con joins `many_to_one` y `rely` (cardinalidad verificada), y valida las medidas con `MEASURE()`.
@@ -149,11 +149,15 @@ $$;
 
 -- COMMAND ----------
 
--- Re-aplicar el grant tras el CREATE OR REPLACE (un reemplazo pierde los grants).
--- El UUID va literal (sin ${sp_app_id}) porque la sustitución de widgets de Databricks
+-- Re-aplicar los grants tras el CREATE OR REPLACE (un reemplazo pierde los grants previos).
+-- Los UUID/email van literales (sin ${...}) porque la sustitución de widgets de Databricks
 -- no ocurre dentro de identificadores entre backticks — misma lección de 04a.
+-- SP: lector operativo (run_as del job en prod). Usuario: consumidor del dashboard.
 GRANT SELECT ON VIEW meteo_project.${target_schema}.mv_weather_metrics
 TO `349a8f77-eb90-4736-a017-a9f89add7d57`;
+
+GRANT SELECT ON VIEW meteo_project.${target_schema}.mv_weather_metrics
+TO `jdbc3002@gmail.com`;
 
 SHOW GRANTS ON VIEW meteo_project.${target_schema}.mv_weather_metrics;
 
