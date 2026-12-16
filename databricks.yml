@@ -35,9 +35,14 @@ targets:
     mode: production
     workspace:
       host: https://dbc-ae623589-6990.cloud.databricks.com
-      profile: prod
       root_path: /Workspace/Users/${workspace.current_user.userName}/.bundle/${bundle.name}/prod
     run_as:
       service_principal_name: ${var.sp_client_id}
     variables:
       target_schema: "meteo_project_prod"
+    resources:
+      dashboards:
+        meteo_gold_dashboard:
+          display_name: "Meteo — Consumo Gold LATAM"
+          # Ruta relativa a databricks.yml (raiz del repo), no al resources/*.yml
+          file_path: dashboards/meteo_gold_dashboard_prod.lvdash.json

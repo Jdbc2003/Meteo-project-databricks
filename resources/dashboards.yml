@@ -1,0 +1,16 @@
+# Dashboard de consumo construido sobre la capa semantica (metric view
+# mv_weather_metrics). UN solo recurso con file_path por target (el override de
+# prod vive en databricks.yml): dev apunta a la metric view de meteo_project_dev
+# y prod a la de meteo_project_prod, asi cada entorno queda con exactamente un
+# dashboard (en dev el modo development prefija el nombre con "[dev <usuario>]").
+resources:
+  dashboards:
+    meteo_gold_dashboard:
+      display_name: "Meteo — Consumo Gold LATAM"
+      file_path: ../dashboards/meteo_gold_dashboard_dev.lvdash.json
+      warehouse_id: c9ef2b8e833a15d5
+      # CAN_MANAGE para el SP: GitHub Actions (auth como SP) puede actualizar el
+      # dashboard en los deploys CI/CD sin un humano deployer.
+      permissions:
+        - service_principal_name: ${var.sp_client_id}
+          level: CAN_MANAGE

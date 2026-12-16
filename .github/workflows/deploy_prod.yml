@@ -1,0 +1,46 @@
+# CI/CD: despliegue continuo de PROD via GitHub Actions.
+#
+# Trigger: cada push a main (tras mergear el PR feat -> dev -> main) o manual
+# (workflow_dispatch). Autentica como el Service Principal del proyecto
+# (Meteo-project) con client credentials M2M (secrets de GitHub), valida el
+# bundle y despliega el target prod.
+#
+# Secrets requeridos (Settings > Secrets and variables > Actions):
+#   DATABRICKS_HOST           p.ej. https://dbc-ae623589-6990.cloud.databricks.com
+#   DATABRICKS_CLIENT_ID      application ID del SP (349a8f77-...)
+#   DATABRICKS_CLIENT_SECRET  OAuth secret del SP (generar en admin settings)
+#
+# Nota (Free Edition): el paso `bundle run` esta comentado — ejecutar el job
+# consume compute; descomentar solo si se quiere ejecutar tras cada deploy.
+name: Deploy PROD (meteo_project_uc)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      DATABRICKS_HOST: ${{ secrets.DATABRICKS_HOST }}
+      DATABRICKS_CLIENT_ID: ${{ secrets.DATABRICKS_CLIENT_ID }}
+      DATABRICKS_CLIENT_SECRET: ${{ secrets.DATABRICKS_CLIENT_SECRET }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Instalar Databricks CLI
+        uses: databricks/setup-cli@main
+
+      - name: Verificar autenticacion (M2M como SP)
+        run: databricks current-user me
+
+      - name: Validar bundle (target prod)
+        run: databricks bundle validate -t prod
+
+      - name: Desplegar bundle (target prod)
+        run: databricks bundle deploy -t prod --auto-approve --force
+
+      # - name: Ejecutar job end-to-end (opcional, consume compute en Free Edition)
+      #   run: databricks bundle run meteo_end_to_end_job -t prod

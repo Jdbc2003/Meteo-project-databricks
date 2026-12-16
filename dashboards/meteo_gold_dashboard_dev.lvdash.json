@@ -1,0 +1,385 @@
+{
+  "datasets": [
+    {
+      "name": "meteo_gold",
+      "displayName": "Métricas Meteo (Gold)",
+      "asset_name": "meteo_project.meteo_project_dev.mv_weather_metrics"
+    }
+  ],
+  "pages": [
+    {
+      "name": "page_resumen",
+      "displayName": "Resumen LATAM",
+      "layout": [
+        {
+          "widget": {
+            "name": "page_title",
+            "multilineTextboxSpec": {
+              "lines": [
+                "## Meteo — Consumo Gold LATAM\n",
+                "Capa semántica `mv_weather_metrics` (metric view) sobre el star schema Gold: `fact_weather_hourly` × `dim_location` × `dim_date`. Todas las cifras se calculan con `MEASURE()` — una sola definición de cada KPI."
+              ]
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 0,
+            "width": 12,
+            "height": 2
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_temp_promedio",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "meteo_gold",
+                  "fields": [
+                    {
+                      "name": "temp_prom",
+                      "expression": "MEASURE(`temperatura_promedio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Temperatura promedio (6 capitales)",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "temp_prom",
+                  "displayName": "°C promedio",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "exact",
+                      "places": 1
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "kpi_observaciones",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "meteo_gold",
+                  "fields": [
+                    {
+                      "name": "observaciones",
+                      "expression": "MEASURE(`total_observaciones`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "counter",
+              "frame": {
+                "title": "Observaciones horarias (gold)",
+                "showTitle": true
+              },
+              "encodings": {
+                "value": {
+                  "fieldName": "observaciones",
+                  "displayName": "Filas del fact",
+                  "format": {
+                    "type": "number-plain",
+                    "abbreviation": "none",
+                    "decimalPlaces": {
+                      "type": "max",
+                      "places": 0
+                    }
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 3,
+            "y": 2,
+            "width": 3,
+            "height": 3
+          }
+        },
+        {
+          "widget": {
+            "name": "linea_24h",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "meteo_gold",
+                  "fields": [
+                    {
+                      "name": "hora",
+                      "expression": "`hora_del_dia`"
+                    },
+                    {
+                      "name": "ciudad",
+                      "expression": "`ciudad`"
+                    },
+                    {
+                      "name": "temp_prom",
+                      "expression": "MEASURE(`temperatura_promedio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "line",
+              "frame": {
+                "title": "Curva horaria de temperatura por capital",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "hora",
+                  "displayName": "Hora del día",
+                  "scale": {
+                    "type": "categorical",
+                    "sort": {
+                      "by": "natural-order"
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "temp_prom",
+                  "displayName": "Temperatura promedio (°C)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                },
+                "color": {
+                  "fieldName": "ciudad",
+                  "displayName": "Ciudad",
+                  "scale": {
+                    "type": "categorical"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 6,
+            "y": 2,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "barras_ciudad",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "meteo_gold",
+                  "fields": [
+                    {
+                      "name": "ciudad",
+                      "expression": "`ciudad`"
+                    },
+                    {
+                      "name": "temp_prom",
+                      "expression": "MEASURE(`temperatura_promedio`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 3,
+              "widgetType": "bar",
+              "frame": {
+                "title": "Temperatura promedio por capital",
+                "showTitle": true
+              },
+              "encodings": {
+                "x": {
+                  "fieldName": "ciudad",
+                  "displayName": "Ciudad",
+                  "scale": {
+                    "type": "categorical",
+                    "categorySize": {
+                      "type": "number-of-categories",
+                      "number": 6
+                    },
+                    "sort": {
+                      "by": "measure-reversed",
+                      "measure": {
+                        "fieldName": "temp_prom"
+                      }
+                    }
+                  }
+                },
+                "y": {
+                  "fieldName": "temp_prom",
+                  "displayName": "Temperatura promedio (°C)",
+                  "scale": {
+                    "type": "quantitative"
+                  }
+                }
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 5,
+            "width": 6,
+            "height": 5
+          }
+        },
+        {
+          "widget": {
+            "name": "tabla_resumen",
+            "queries": [
+              {
+                "name": "main",
+                "query": {
+                  "datasetName": "meteo_gold",
+                  "fields": [
+                    {
+                      "name": "ciudad",
+                      "expression": "`ciudad`"
+                    },
+                    {
+                      "name": "temp_prom",
+                      "expression": "MEASURE(`temperatura_promedio`)"
+                    },
+                    {
+                      "name": "temp_max",
+                      "expression": "MEASURE(`temperatura_maxima`)"
+                    },
+                    {
+                      "name": "temp_min",
+                      "expression": "MEASURE(`temperatura_minima`)"
+                    },
+                    {
+                      "name": "humedad",
+                      "expression": "MEASURE(`humedad_promedio`)"
+                    },
+                    {
+                      "name": "precip_mm",
+                      "expression": "MEASURE(`precipitacion_total`)"
+                    },
+                    {
+                      "name": "viento",
+                      "expression": "MEASURE(`viento_promedio`)"
+                    },
+                    {
+                      "name": "observaciones",
+                      "expression": "MEASURE(`total_observaciones`)"
+                    }
+                  ],
+                  "disaggregated": false
+                }
+              }
+            ],
+            "spec": {
+              "version": 2,
+              "widgetType": "table",
+              "frame": {
+                "title": "Resumen por capital (todo el horizonte)",
+                "showTitle": true
+              },
+              "encodings": {
+                "columns": [
+                  {
+                    "fieldName": "ciudad",
+                    "displayName": "Ciudad"
+                  },
+                  {
+                    "fieldName": "temp_prom",
+                    "displayName": "Temp. prom (°C)"
+                  },
+                  {
+                    "fieldName": "temp_max",
+                    "displayName": "Temp. máx (°C)"
+                  },
+                  {
+                    "fieldName": "temp_min",
+                    "displayName": "Temp. mín (°C)"
+                  },
+                  {
+                    "fieldName": "humedad",
+                    "displayName": "Humedad (%)"
+                  },
+                  {
+                    "fieldName": "precip_mm",
+                    "displayName": "Precip. (mm)"
+                  },
+                  {
+                    "fieldName": "viento",
+                    "displayName": "Viento (km/h)"
+                  },
+                  {
+                    "fieldName": "observaciones",
+                    "displayName": "Observaciones"
+                  }
+                ],
+                "rowOrder": [
+                  {
+                    "by": "column-reversed",
+                    "field": {
+                      "index": 1
+                    }
+                  }
+                ]
+              },
+              "data": {
+                "queryName": "main"
+              }
+            }
+          },
+          "position": {
+            "x": 0,
+            "y": 10,
+            "width": 12,
+            "height": 6
+          }
+        }
+      ],
+      "pageType": "PAGE_TYPE_CANVAS",
+      "layoutVersion": "GRID_V1"
+    }
+  ]
+}
