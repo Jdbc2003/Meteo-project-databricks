@@ -87,7 +87,8 @@ flowchart LR
 - **Trigger:** cada push a `main` (flujo feat → dev → main vía PRs) o ejecución manual (`workflow_dispatch`).
 - **Autenticación M2M:** el workflow corre como el Service Principal del proyecto (`Meteo-project`) con client credentials (`DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET` / `DATABRICKS_HOST` como secrets de GitHub), no como un usuario personal — mismo principio `run_as` del target prod.
 - **Pasos:** checkout → setup de la CLI → `current-user me` (verifica la identidad M2M) → `bundle validate -t prod` → `bundle deploy -t prod --auto-approve --force`. El paso `bundle run` queda comentado (en Free Edition cada corrida consume compute del workspace).
-- **Permisos para el deployer de CI:** `CAN_MANAGE` del SP sobre el job (`resources/job.yml`) y el dashboard (`resources/dashboards.yml`), declarados por-recurso. El pipeline queda **sin** bloque de permisos: su owner ya es el SP (adoptado con `bundle deployment bind`) y un PUT de permisos sobre un pipeline del SP requiere metastore admin (hallazgo 7).
+- **Permisos para el deployer de CI:** el SP conserva `CAN_MANAGE` sobre el job y los dashboards (concedidos una vez, persistentes). El job y el pipeline quedan **sin** bloque `permissions`: un PUT del DAB reemplaza la ACL completa y, al perder el `IS_OWNER` del dueño humano, la API lo interpreta como cambio de dueño — solo permitido a workspace admins (403 cuando el CI corre como el SP, que no lo es). El dashboard sí declara permisos por-recurso (el CI lo crea y por tanto puede gestionarlos).
+- **Prod se despliega exclusivamente por CI:** cada identidad mantiene su propio estado de bundle (el CLI guarda `.bundle` en la home del deployer), así que un deploy local de prod como usuario crearía recursos duplicados junto a los del SP. Deploys locales: solo `dev`.
 - **`profile: prod` eliminado** del target prod: la autenticación del CI viene solo de variables de entorno, sin `~/.databrickscfg`.
 
 ---
@@ -128,7 +129,7 @@ El proyecto fue desarrollado con asistencia de **Genie Code** (agente de IA de D
 4. **`run_as` SP en prod** (DAB): pipeline y job de producción son propiedad del SP. 04a queda fuera del job porque el SP no puede auto-otorgarse privilegios; lo ejecuta manualmente el admin, una vez por entorno y tras cada rebuild del Gold.
 5. **Orden de bootstrap** (entorno nuevo o tras DROP de tablas Gold): deploy DAB → ejecutar 04a (crea `dim_location` + gobernanza) → update del pipeline (full refresh tras drops) → job. El update de prod requiere que `dim_location` exista para resolver la FK del fact.
 6. **Carpeta Git:** los notebooks commiteados se materializan como objetos Notebook al hacer `git checkout -- <path>`; si quedan como archivos (.sql) y un job no los encuentra, borrarlos y restaurarlos desde HEAD.
-7. **Limitación de permisos DAB/Free Edition:** el PUT de permisos sobre el pipeline prod (propiedad del SP) requiere ser metastore admin; por eso no hay bloque `permissions` top-level: los permisos se declaran por-recurso (job y dashboard, con `CAN_MANAGE` para el SP de CI/CD), dejando intactos los del pipeline, cuyo owner ya es el SP.
+7. **Limitación de permisos DAB/Free Edition:** los PUT de permisos por parte del SP de CI (no admin) fallan en recursos cuyo owner es un humano — en el pipeline requeriría metastore admin y en el job se interpreta como cambio de owner. Por eso pipeline y job van **sin** bloque `permissions` (el SP ya conserva `CAN_MANAGE` concedido manualmente) y los permisos declarados por-recurso quedan solo en el dashboard, que el CI crea.
 
 ---
 
