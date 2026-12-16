@@ -4,12 +4,13 @@ resources:
       name: "[${bundle.target}] meteo_project_orchestration"
       # Permissions declared per-resource (no top-level block — see databricks.yml):
       # the deploying user owns the job (CAN_MANAGE) and the run_as Service
-      # Principal gets CAN_VIEW so it can read deployed files and the job it runs.
+      # Principal gets CAN_MANAGE so GitHub Actions (auth as the SP) can also
+      # deploy job updates without a human deployer (CI/CD).
       permissions:
         - user_name: jdbc3002@gmail.com
           level: CAN_MANAGE
         - service_principal_name: ${var.sp_client_id}
-          level: CAN_VIEW
+          level: CAN_MANAGE
       max_concurrent_runs: 1
 
       schedule:
@@ -62,3 +63,18 @@ resources:
             base_parameters:
               catalog_name: ${var.catalog_name}
               target_schema: ${var.target_schema}
+
+        # Capa semantica de consumo: (re)crea la metric view mv_weather_metrics
+        # sobre el star schema gold y re-aplica el GRANT SELECT al SP (un
+        # CREATE OR REPLACE pierde los grants previos). Depende del pipeline y
+        # las validaciones porque necesita fact/dim ya construidos.
+        - task_key: metric_view_semantic_layer
+          depends_on:
+            - task_key: observability_and_optimization
+          max_retries: 1
+          notebook_task:
+            notebook_path: ../notebooks/06_metric_view_y_dashboard.sql
+            source: WORKSPACE
+            base_parameters:
+              target_schema: ${var.target_schema}
+              sp_app_id: ${var.sp_client_id}

@@ -33,7 +33,7 @@ flowchart LR
     subgraph GOV["Gobernanza UC (04a admin) + Validación SP (04b) + Observabilidad (05)"]
         direction TB
         G1["04a: tags pii_geo, country_access_mapping, Row Filter (country), Column Mask (coords), Grants mínimo privilegio"]
-        G2["Job: run_meteo_pipeline → 03 → 04b (sp_validation) → 05"]
+        G2["Job: run_meteo_pipeline → 03 → 04b (sp_validation) → 05 → 06 (metric view)"]
     end
 
     G1 -.->|"filter + mask solo sobre tablas reales"| DL
@@ -78,6 +78,20 @@ flowchart LR
 
 ---
 
+### 6. Semantic Layer de Consumo: Metric View + AI/BI Dashboards (`src/metric_view.sql`, `notebooks/06_metric_view_y_dashboard.sql`, `dashboards/`)
+- **Metric view `mv_weather_metrics` (Unity Catalog):** capa semántica de consumo sobre el star schema Gold. Fuente `fact_weather_hourly` con joins `many_to_one` (`rely: at_most_one_match`, justificados por PKs deduplicadas) a `dim_location` y `dim_date`; expone **7 dimensiones** (ciudad, país, región, fecha, día de semana, fin de semana, hora) y **7 medidas** (temp. prom/máx/mín, humedad, precipitación total, viento, conteo) con `display_name`, `comment`, `synonyms` y `format` — cada KPI se define **una sola vez** y cualquier consumidor (dashboard, SQL, Genie/IA) lo reutiliza vía `MEASURE()`.
+- **Definición única en el repo (`src/metric_view.sql`, `CREATE VIEW ... WITH METRICS LANGUAGE YAML`) y re-creación por el job:** la 5ª tarea `metric_view_semantic_layer` ejecuta el notebook 06, que hace `CREATE OR REPLACE VIEW ... WITH METRICS` en el esquema del entorno y **re-aplica `GRANT SELECT` al SP** (un reemplazo pierde los grants previos — mismo patrón least-privilege de 04a). En prod la tarea corre con `run_as` el SP, que queda como owner de la MV.
+- **AI/BI Dashboards como recurso DAB (`dashboards/*.lvdash.json` + `resources/dashboards.yml`):** un dashboard por entorno cuyo dataset importa la metric view **por `asset_name`** (`meteo_project.meteo_project_dev/prod.mv_weather_metrics`) — sin SQL duplicado. Widgets: 2 contadores KPI, curva horaria por capital, barras por capital y tabla resumen, **todos agregando con `MEASURE()`**; verificados con las mismas cifras del Gold (287 observaciones; San José 47 tras el rechazo de la fila mala).
+
+### 7. CI/CD: despliegue continuo de PROD con GitHub Actions (`.github/workflows/deploy_prod.yml`)
+- **Trigger:** cada push a `main` (flujo feat → dev → main vía PRs) o ejecución manual (`workflow_dispatch`).
+- **Autenticación M2M:** el workflow corre como el Service Principal del proyecto (`Meteo-project`) con client credentials (`DATABRICKS_CLIENT_ID` / `DATABRICKS_CLIENT_SECRET` / `DATABRICKS_HOST` como secrets de GitHub), no como un usuario personal — mismo principio `run_as` del target prod.
+- **Pasos:** checkout → setup de la CLI → `current-user me` (verifica la identidad M2M) → `bundle validate -t prod` → `bundle deploy -t prod --auto-approve --force`. El paso `bundle run` queda comentado (en Free Edition cada corrida consume compute del workspace).
+- **Permisos para el deployer de CI:** `CAN_MANAGE` del SP sobre el job (`resources/job.yml`) y el dashboard (`resources/dashboards.yml`), declarados por-recurso. El pipeline queda **sin** bloque de permisos: su owner ya es el SP (adoptado con `bundle deployment bind`) y un PUT de permisos sobre un pipeline del SP requiere metastore admin (hallazgo 7).
+- **`profile: prod` eliminado** del target prod: la autenticación del CI viene solo de variables de entorno, sin `~/.databrickscfg`.
+
+---
+
 ## Cumplimiento de la Rúbrica (10%)
 
 > Los opcionales NO sustituyen componentes obligatorios no presentados.
@@ -87,7 +101,7 @@ flowchart LR
 | **V1** | Carga incremental por lotes | `scripts/extract_open_meteo.py` + Auto Loader (`STREAM read_files`) | Notebook 03 §1: conteo por `source_file` (batch 1: SJO/PTY/BOG; batch 2: MEX/LIM/SCL + archivo con fila mala) |
 | **V2** (obligatorio, 25%) | Tipificación + manejo de nulos + dedup por clave de negocio | `silver_weather_clean` (MV) | Notebook 03 §2: antes (bronze explotado con nulos) vs. después (288 filas, 0 nulos, dedup `(city_id, event_timestamp)` con `QUALIFY` + `TRY_CAST`) |
 | **C1** | Capa Gold + ≥2 reglas de calidad + fila mala rechazada | `fact_weather_hourly` (MV) | 4 expectations en silver + 7 en fact (`ON VIOLATION DROP ROW`); San José 47 filas vs. 48 del resto: la fila inyectada (`city_id` null, temp 999.9) fue rechazada |
-| **C2** | Job ≥3 tareas + dependencias + retries + trigger + corrida exitosa | `resources/job.yml` | 4 tareas encadenadas (`run_meteo_pipeline` → `03` → `04b` → `05`), `max_retries` 2/1/1/1 con intervalos de 30 s, schedule 06:00 America/Costa_Rica (pausado) + disparo manual; dev run `663551965938570` SUCCESS 4/4 y prod run `363018334104268` SUCCESS 4/4 con `run_as` SP |
+| **C2** | Job ≥3 tareas + dependencias + retries + trigger + corrida exitosa | `resources/job.yml` | 5 tareas encadenadas (`run_meteo_pipeline` → `03` → `04b` → `05` → `metric_view_semantic_layer`), `max_retries` 2/1/1/1/1 con intervalos de 30 s, schedule 06:00 America/Costa_Rica (pausado) + disparo manual; corridas dev y prod SUCCESS con `run_as` SP |
 | **C3** | Schemas por entorno + least privilege (SHOW GRANTS) + row filter/column mask con tabla de mapeo + tags | Notebooks 04a (admin) / 04b (SP) | `meteo_project_dev` / `meteo_project_prod`; grants de mínimo privilegio al SP; `country_access_mapping` + `fn_filter_country_by_sp` (SP → Costa Rica) + `fn_mask_coordinates` (redondeo a grado); tags `pii_geo`/`restricted` en coordenadas |
 | **C4** | Git + branch + PR merged a main + DAB con dev y prod | Repo + `databricks.yml` | Branch `feat/meteo-project-dab` → PR a `main`; targets `dev`/`prod` desplegados (prod con `run_as` SP y recursos adoptados vía `bundle deployment bind`) |
 | **C5** | System tables + liquid clustering con OPTIMIZE + DESCRIBE DETAIL/HISTORY | Notebook 05 | Vistas `vw_system_access_audit` / `vw_system_job_run_timeline`; `OPTIMIZE bronze_weather_raw`; `DESCRIBE DETAIL/HISTORY` de bronze; `SHOW CREATE TABLE fact_weather_hourly` con `CLUSTER BY (location_id, date_key)` |
@@ -114,7 +128,7 @@ El proyecto fue desarrollado con asistencia de **Genie Code** (agente de IA de D
 4. **`run_as` SP en prod** (DAB): pipeline y job de producción son propiedad del SP. 04a queda fuera del job porque el SP no puede auto-otorgarse privilegios; lo ejecuta manualmente el admin, una vez por entorno y tras cada rebuild del Gold.
 5. **Orden de bootstrap** (entorno nuevo o tras DROP de tablas Gold): deploy DAB → ejecutar 04a (crea `dim_location` + gobernanza) → update del pipeline (full refresh tras drops) → job. El update de prod requiere que `dim_location` exista para resolver la FK del fact.
 6. **Carpeta Git:** los notebooks commiteados se materializan como objetos Notebook al hacer `git checkout -- <path>`; si quedan como archivos (.sql) y un job no los encuentra, borrarlos y restaurarlos desde HEAD.
-7. **Limitación de permisos DAB/Free Edition:** el PUT de permisos sobre el pipeline prod (propiedad del SP) requiere ser metastore admin; por eso no hay bloque `permissions` top-level y los permisos se declaran por-recurso (job), dejando intactos los del pipeline.
+7. **Limitación de permisos DAB/Free Edition:** el PUT de permisos sobre el pipeline prod (propiedad del SP) requiere ser metastore admin; por eso no hay bloque `permissions` top-level: los permisos se declaran por-recurso (job y dashboard, con `CAN_MANAGE` para el SP de CI/CD), dejando intactos los del pipeline, cuyo owner ya es el SP.
 
 ---
 
@@ -122,17 +136,24 @@ El proyecto fue desarrollado con asistencia de **Genie Code** (agente de IA de D
 
 ```text
 Meteo-project-databricks/
+├── .github/workflows/deploy_prod.yml         # CI/CD: deploy prod automático al push a main (M2M como SP)
 ├── databricks.yml                           # DAB root configuration (dev & prod targets, run_as SP en prod)
 ├── resources/
 │   ├── pipeline.yml                         # Lakeflow SDP pipeline resource (permisos por-recurso)
-│   └── job.yml                              # Lakeflow Job (4 tareas encadenadas, retries, schedule pausado)
+│   ├── job.yml                              # Lakeflow Job (5 tareas encadenadas, retries, schedule pausado)
+│   └── dashboards.yml                       # Dashboard AI/BI como recurso único (file_path por target: dev/prod)
 ├── src/
-│   └── pipeline_dlt.sql                     # Bronze → Silver → Gold (2 ST + 3 MV) SQL pipeline
+│   ├── pipeline_dlt.sql                     # Bronze → Silver → Gold (2 ST + 3 MV) SQL pipeline
+│   └── metric_view.sql                      # Metric view mv_weather_metrics (YAML, capa semántica)
 ├── notebooks/
 │   ├── 03_silver_metrics_y_star_schema.sql  # Evidencia V1/V2 + integridad star schema (Opcional 06)
 │   ├── 04a_setup_gobernanza_admin.sql       # ADMIN: dim_location, tags, mapeo, row filter, column mask, grants
 │   ├── 04b_validacion_lector_sp.sql         # Validación perfil lectura del SP (Opcional 02) — tarea sp_validation
-│   └── 05_observabilidad_y_optimizacion.sql # OPTIMIZE, DESCRIBE DETAIL/HISTORY, system tables (C5)
+│   ├── 05_observabilidad_y_optimizacion.sql # OPTIMIZE, DESCRIBE DETAIL/HISTORY, system tables (C5)
+│   └── 06_metric_view_y_dashboard.sql       # (Re)crea la metric view + GRANT al SP — tarea metric_view_semantic_layer
+├── dashboards/
+│   ├── meteo_gold_dashboard_dev.lvdash.json # AI/BI Dashboard sobre la MV de dev (asset_name)
+│   └── meteo_gold_dashboard_prod.lvdash.json# AI/BI Dashboard sobre la MV de prod (asset_name)
 ├── scripts/
 │   └── extract_open_meteo.py                # Open-Meteo extractor & UC Volume uploader
 └── README.md
@@ -178,6 +199,8 @@ databricks bundle deploy -t prod
 # databricks bundle deployment bind meteo_end_to_end_job <job_id> -t prod
 ```
 Tras el deploy, disparar un update del pipeline (full refresh si se dropearon tablas Gold) y verificar conteos. **Orden obligatorio:** 04a antes del update de prod, para que la FK del fact resuelva `dim_location`.
+
+**CI/CD:** tras configurar los secrets de GitHub (`DATABRICKS_HOST`, `DATABRICKS_CLIENT_ID`, `DATABRICKS_CLIENT_SECRET`), los deploys de prod se disparan automáticamente al mergear a `main` (sección 7) — el deploy manual queda solo para bootstrap inicial o depuración.
 
 ### Step 6: Run the End-to-End Lakeflow Job (`prod`, run_as Service Principal)
 ```bash
