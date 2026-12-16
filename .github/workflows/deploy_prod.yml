@@ -33,6 +33,15 @@ jobs:
       - name: Instalar Databricks CLI
         uses: databricks/setup-cli@main
 
+      - name: Generar ~/.databrickscfg desde secrets (fallback robusto de auth)
+        run: |
+          {
+            echo "[DEFAULT]"
+            echo "host = $DATABRICKS_HOST"
+            echo "client_id = $DATABRICKS_CLIENT_ID"
+            echo "client_secret = $DATABRICKS_CLIENT_SECRET"
+          } > "$HOME/.databrickscfg"
+
       - name: Diagnostico de secrets (presencia, valores enmascarados)
         run: |
           echo "DATABRICKS_HOST = ${DATABRICKS_HOST:-<VACIO>}" 
